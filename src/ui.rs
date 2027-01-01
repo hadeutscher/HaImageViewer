@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dioxus::desktop::{
     WindowEvent,
@@ -139,14 +139,9 @@ pub fn app() -> Element {
         picking.set(true);
         let desktop = desktop.clone();
         spawn(async move {
-            if let Some(folder) = rfd::AsyncFileDialog::new()
-                .set_title("Open media library")
-                .set_parent(&*desktop.window)
-                .pick_folder()
-                .await
-            {
+            if let Some(folder) = pick_library_folder(&desktop.window).await {
                 let mut state = viewer.write();
-                let result = state.open(folder.path(), true);
+                let result = state.open(&folder, true);
                 if result.is_ok() {
                     managing.set(false);
                     new_tag.set(String::new());
@@ -510,6 +505,29 @@ pub fn app() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Called from a spawned Dioxus task, not the synchronous WebView event callback.
+/// On Windows, keep the owned native modal dialog on its owner's STA thread.
+/// RFD's async Windows backend shows it on a new thread, which can hang while
+/// activating/disabling the WebView2 parent on a subsequent invocation.
+async fn pick_library_folder(window: &dioxus::desktop::tao::window::Window) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_title("Open media library")
+            .set_parent(window)
+            .pick_folder()
+    }
+    #[cfg(not(windows))]
+    {
+        rfd::AsyncFileDialog::new()
+            .set_title("Open media library")
+            .set_parent(window)
+            .pick_folder()
+            .await
+            .map(|folder| folder.path().to_owned())
     }
 }
 
