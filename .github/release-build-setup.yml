@@ -1,0 +1,7 @@
+- name: Prepare Rust target and test the library
+  shell: bash
+  env:
+    RELEASE_TARGET: ${{ matrix.targets[0] }}
+  run: |
+    rustup target add "$RELEASE_TARGET"
+    cargo test --locked --no-default-features --target "$RELEASE_TARGET"

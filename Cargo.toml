@@ -1,0 +1,25 @@
+[package]
+name = "haimageviewer"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/hadeutscher/HaImageViewer"
+description = "Desktop media viewer with keyboard-first tagging"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:dioxus", "dep:open", "dep:rfd", "dep:futures-channel"]
+
+[dependencies]
+csv = "1.4"
+getrandom = "0.4"
+tempfile = "3"
+tiny_http = "0.12"
+dioxus = { version = "0.7.3", features = ["desktop"], optional = true }
+open = { version = "5", optional = true }
+rfd = { version = "0.17", optional = true }
+futures-channel = { version = "0.3", optional = true }
+
+[[bin]]
+name = "haimageviewer"
+path = "src/main.rs"
+required-features = ["desktop"]

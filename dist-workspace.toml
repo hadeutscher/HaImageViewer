@@ -1,0 +1,13 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = ["github"]
+targets = ["aarch64-pc-windows-msvc", "aarch64-apple-darwin"]
+installers = []
+github-build-setup = "../release-build-setup.yml"
+
+[dist.github-custom-runners]
+aarch64-pc-windows-msvc = { runner = "windows-11-arm", host = "aarch64-pc-windows-msvc" }
+aarch64-apple-darwin = "macos-15"
