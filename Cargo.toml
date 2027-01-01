@@ -19,6 +19,10 @@ open = { version = "5", optional = true }
 rfd = { version = "0.17", optional = true }
 futures-channel = { version = "0.3", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+dunce = "1.0.5"
+windows = { version = "0.61.3", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Shell"] }
+
 [[bin]]
 name = "haimageviewer"
 path = "src/main.rs"

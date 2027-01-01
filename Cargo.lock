@@ -1862,12 +1862,14 @@ version = "0.1.1"
 dependencies = [
  "csv",
  "dioxus",
+ "dunce",
  "futures-channel",
  "getrandom 0.4.4",
  "open",
  "rfd",
  "tempfile",
  "tiny_http",
+ "windows",
 ]
 
 [[package]]

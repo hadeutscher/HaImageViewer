@@ -185,6 +185,11 @@ pub fn video_thumbnail(
     path: &Path,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<tempfile::TempPath> {
+    #[cfg(windows)]
+    if let Some(preview) = crate::native_thumbnail::try_thumbnail(path, cancelled) {
+        return Ok(preview);
+    }
+
     let executable_name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
