@@ -2,7 +2,7 @@
 
 HaImageViewer is a desktop viewer for Windows and macOS. Use it to browse a folder of photos and
 videos and tag each file as you go. Dioxus Desktop uses Microsoft Edge WebView2
-on Windows and WKWebView on macOS. The original WPF solution is kept for reference.
+on Windows and WKWebView on macOS.
 
 ## Build and run on Windows
 
