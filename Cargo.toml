@@ -23,3 +23,8 @@ futures-channel = { version = "0.3", optional = true }
 name = "haimageviewer"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
