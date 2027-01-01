@@ -27,8 +27,8 @@ WebView2 Runtime is required on the machine running it.
   **1–9, 0** toggle the first ten tags; **Ctrl+1–9, Ctrl+0** toggle the next ten.
   **T** or **Ctrl+H** hides or shows the tag panel. **F11** enters or leaves
   native fullscreen, with **Esc** or the Exit fullscreen button to leave it.
-  The last normal window position is restored on the next launch if its
-  monitor is still available.
+  The window reopens at its last position and remembers whether it was
+  maximized. If that monitor is disconnected, the system chooses the position.
 - Click a tag to assign or unassign it. **Add & apply** creates a library tag and
   assigns it to the current file. With no file selected, **Add tag** creates an
   unassigned tag. Use **Manage** to remove a tag and its assignments.
@@ -44,18 +44,15 @@ WebView2 Runtime is required on the machine running it.
 
 JPEG/JFIF, PNG, GIF, BMP, and WebP previews display inline. Video previews start
 at the midpoint and loop. They start muted and have playback, seek, and volume
-controls. If the platform webview rejects a video container or codec, the
-viewer displays a single temporary thumbnail rather than converting the
-video. Windows first tries the same native thumbnail provider as File Explorer
-(no FFmpeg required); if it cannot supply a thumbnail within three seconds,
-or on macOS, the viewer extracts one JPEG frame with optional **FFmpeg**.
-The thumbnail is at most 1280 pixels on each side; use **Open file** for playback
-in your default player. Install FFmpeg on PATH or
-next to the viewer executable (`ffmpeg.exe` on Windows, `ffmpeg` on macOS), or
-point `HAIMAGEVIEWER_FFMPEG` at the executable. Extraction leaves the source
-file intact. When you move to another file, the viewer abandons stale native
-requests and cancels FFmpeg, which also has an eight-second timeout. The viewer
-removes the temporary image when it is no longer in use.
+controls. If the platform webview rejects a video format, **FFmpeg** extracts
+one JPEG frame near the midpoint. If the duration is unavailable or the seek
+yields no frame, it tries the beginning. The thumbnail is at most 1280 pixels on
+each side. Use **Open file** for playback in your default player.
+
+Install FFmpeg on PATH or next to the viewer executable (`ffmpeg.exe` on
+Windows, `ffmpeg` on macOS), or point `HAIMAGEVIEWER_FFMPEG` at the executable.
+Extraction leaves the source file intact and has an eight-second timeout.
+Changing files cancels extraction and removes the previous temporary image.
 
 ## CSV storage and first launch migration
 
@@ -101,7 +98,7 @@ archives are unsigned.
 
 ```text
 dist generate --check
-dist plan --tag v0.1.1
+dist plan --tag v0.1.2
 ```
 
 ## Checks

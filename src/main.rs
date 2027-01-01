@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod icon;
 mod ui;
 mod viewer;
 mod window_position;
@@ -50,16 +51,43 @@ fn run() -> Result<()> {
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect(),
     };
+    let config = Config::new().with_window(
+        WindowBuilder::new()
+            .with_title("HaImageViewer")
+            .with_inner_size(LogicalSize::new(1280.0, 820.0))
+            .with_min_inner_size(LogicalSize::new(670.0, 500.0)),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let config = config.with_menu(None);
+    #[cfg(target_os = "macos")]
+    let config = config.with_menu(macos_menu()?);
+
     dioxus::LaunchBuilder::desktop()
         .with_context(options)
-        .with_cfg(
-            Config::new().with_window(
-                WindowBuilder::new()
-                    .with_title("HaImageViewer")
-                    .with_inner_size(LogicalSize::new(1280.0, 820.0))
-                    .with_min_inner_size(LogicalSize::new(670.0, 500.0)),
-            ),
-        )
+        .with_cfg(icon::apply(config)?)
         .launch(ui::app);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_menu() -> Result<dioxus::desktop::muda::Menu> {
+    use dioxus::desktop::muda::{Menu, PredefinedMenuItem, Submenu};
+
+    let menu = Menu::new();
+    let app = Submenu::new("HaImageViewer", true);
+    app.append(&PredefinedMenuItem::quit(None))?;
+
+    // AppKit routes these shortcuts through the global menu to WebKit's text fields.
+    let edit = Submenu::new("Edit", true);
+    edit.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ])?;
+    menu.append_items(&[&app, &edit])?;
+    Ok(menu)
 }

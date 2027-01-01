@@ -2,8 +2,11 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -181,15 +184,7 @@ fn mime_type(path: &Path) -> &'static str {
 }
 
 /// Extract one bounded-size still image; never transcode the full video.
-pub fn video_thumbnail(
-    path: &Path,
-    cancelled: &std::sync::atomic::AtomicBool,
-) -> Result<tempfile::TempPath> {
-    #[cfg(windows)]
-    if let Some(preview) = crate::native_thumbnail::try_thumbnail(path, cancelled) {
-        return Ok(preview);
-    }
-
+pub fn video_thumbnail(path: &Path, cancelled: &AtomicBool) -> Result<tempfile::TempPath> {
     let executable_name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
@@ -210,39 +205,28 @@ pub fn video_thumbnail(
 fn extract_thumbnail(
     executable: &Path,
     path: &Path,
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &AtomicBool,
 ) -> Result<tempfile::TempPath> {
-    use std::process::{Command, Stdio};
-    use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
+    check_cancelled(cancelled)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    // Reserve most of the extraction budget for decoding, even if the probe stalls.
+    let probe_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+    let midpoint = probe_duration(executable, path, cancelled, probe_deadline)?
+        .map(|duration| format!("{:.6}", duration / 2.0));
 
     let preview = tempfile::Builder::new()
         .prefix("haimageviewer-")
         .suffix(".jpg")
         .tempfile()?
         .into_temp_path();
-    let deadline = Instant::now() + Duration::from_secs(8);
-
     let mut last_error = String::new();
-    // Seek near the beginning to avoid decoding a whole video and skip a
-    // potential introductory black frame. Very short videos retry at zero.
-    for seek in ["1", "0"] {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(io::Error::other("Preview cancelled.").into());
-        }
+    // A short clip or an unreliable duration can leave no frame at the seek point.
+    for seek in midpoint.as_deref().into_iter().chain(std::iter::once("0")) {
+        check_cancelled(cancelled)?;
         let mut log = tempfile::tempfile()?;
-        let mut command = Command::new(executable);
+        let mut command = ffmpeg_command(executable);
         command
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-ss",
-                seek,
-                "-i",
-            ])
+            .args(["-loglevel", "error", "-y", "-ss", seek, "-i"])
             .arg(path)
             .args([
                 "-map",
@@ -266,53 +250,15 @@ fn extract_thumbnail(
                 "1",
             ])
             .arg(&preview)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(log.try_clone()?);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let status = run_ffmpeg(&mut command, cancelled, deadline)?;
+        if status.success() && std::fs::metadata(&preview)?.len() > 0 {
+            return Ok(preview);
         }
-        let mut process = command.spawn().map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::other(
-                    "This video has no native playback preview. Install FFmpeg on PATH or next to the app to display a thumbnail, or use Open file.",
-                )
-            } else {
-                error
-            }
-        })?;
-        loop {
-            if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                let _ = process.kill();
-                let _ = process.wait();
-                return Err(io::Error::other(if cancelled.load(Ordering::Relaxed) {
-                    "Preview cancelled."
-                } else {
-                    "Video thumbnail timed out. Use Open file to view the video."
-                })
-                .into());
-            }
-            match process.try_wait() {
-                Ok(Some(status)) => {
-                    if status.success() && std::fs::metadata(&preview)?.len() > 0 {
-                        return Ok(preview);
-                    }
-                    log.rewind()?;
-                    let mut error = Vec::new();
-                    log.take(4096).read_to_end(&mut error)?;
-                    last_error = String::from_utf8_lossy(&error).trim().to_owned();
-                    break;
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(30)),
-                Err(error) => {
-                    let _ = process.kill();
-                    let _ = process.wait();
-                    return Err(error.into());
-                }
-            }
-        }
+        log.rewind()?;
+        let mut error = Vec::new();
+        log.take(4096).read_to_end(&mut error)?;
+        last_error = String::from_utf8_lossy(&error).trim().to_owned();
         // FFmpeg may have produced a partial image if extraction failed.
         File::create(&preview)?;
     }
@@ -323,11 +269,106 @@ fn extract_thumbnail(
     .into())
 }
 
+fn probe_duration(
+    executable: &Path,
+    path: &Path,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> io::Result<Option<f64>> {
+    let mut log = tempfile::tempfile()?;
+    let mut command = ffmpeg_command(executable);
+    // With no output file FFmpeg reports the input metadata and exits without decoding.
+    command
+        .args(["-loglevel", "info", "-i"])
+        .arg(path)
+        .stderr(log.try_clone()?);
+    match run_ffmpeg(&mut command, cancelled, deadline) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    log.rewind()?;
+    let mut output = Vec::new();
+    log.take(16 * 1024).read_to_end(&mut output)?;
+    Ok(parse_duration(&String::from_utf8_lossy(&output)))
+}
+
+fn parse_duration(output: &str) -> Option<f64> {
+    let clock = output
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("Duration: "))?;
+    let (clock, _) = clock.split_once(',')?;
+    let (hours, clock) = clock.trim().split_once(':')?;
+    let (minutes, seconds) = clock.split_once(':')?;
+    let duration = f64::from(hours.parse::<u32>().ok()?) * 3600.0
+        + f64::from(minutes.parse::<u32>().ok()?) * 60.0
+        + seconds.parse::<f64>().ok()?;
+    (duration.is_finite() && duration > 0.0).then_some(duration)
+}
+
+fn ffmpeg_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(["-nostdin", "-hide_banner"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Preview cancelled.",
+        ));
+    }
+    Ok(())
+}
+
+fn run_ffmpeg(
+    command: &mut Command,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> io::Result<ExitStatus> {
+    let check_deadline = || {
+        check_cancelled(cancelled)?;
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Video thumbnail timed out. Use Open file to view the video.",
+            ));
+        }
+        Ok(())
+    };
+    check_deadline()?;
+    let mut process = command.spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other("Install FFmpeg on PATH or next to the app to display a video thumbnail, or use Open file.")
+        } else {
+            error
+        }
+    })?;
+    loop {
+        match check_deadline().and_then(|()| process.try_wait()) {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Err(error) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                return Err(error);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
-    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn thumbnail_missing_ffmpeg_and_cancelled_are_handled() {
@@ -340,23 +381,113 @@ mod tests {
         assert!(error.to_string().contains("cancelled"));
     }
 
-    #[test]
-    fn extracts_one_jpeg_from_long_and_subsecond_videos_when_ffmpeg_is_installed() {
+    fn installed_ffmpeg() -> Option<&'static Path> {
         let ffmpeg = Path::new(if cfg!(windows) {
             "ffmpeg.exe"
         } else {
             "ffmpeg"
         });
-        if !Command::new(ffmpeg)
+        let installed = Command::new(ffmpeg)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|status| status.success())
-        {
+            .is_ok_and(|status| status.success());
+        if !installed {
             eprintln!("FFmpeg not installed; skipping video fixture.");
-            return;
         }
+        installed.then_some(ffmpeg)
+    }
+
+    #[test]
+    fn parses_ffmpeg_duration_and_ignores_unknown_values() {
+        assert_eq!(
+            parse_duration("  Duration: 01:12:03.25, start: 0.000000"),
+            Some(4323.25)
+        );
+        assert_eq!(parse_duration("  Duration: N/A, start: 0.000000"), None);
+        assert_eq!(
+            parse_duration("  Duration: 00:00:00.00, start: 0.000000"),
+            None
+        );
+    }
+
+    #[test]
+    fn selects_midpoint_in_flv_and_wmv_when_ffmpeg_is_installed() {
+        let Some(ffmpeg) = installed_ffmpeg() else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        for (extension, codec) in [("flv", "flv"), ("wmv", "wmv2")] {
+            let video = directory.path().join(format!("midpoint.{extension}"));
+            let fixture = Command::new(ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:s=128x96:r=5:d=2",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:s=128x96:r=5:d=4",
+                    "-filter_complex",
+                    "[0:v][1:v]concat=n=2:v=1:a=0",
+                    "-c:v",
+                    codec,
+                    "-threads",
+                    "1",
+                ])
+                .arg(&video)
+                .output()
+                .unwrap();
+            assert!(
+                fixture.status.success(),
+                "{}",
+                String::from_utf8_lossy(&fixture.stderr)
+            );
+
+            let thumbnail = extract_thumbnail(ffmpeg, &video, &AtomicBool::new(false)).unwrap();
+            let pixel = Command::new(ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&thumbnail)
+                .args([
+                    "-vf",
+                    "scale=1:1",
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                pixel.status.success(),
+                "{}",
+                String::from_utf8_lossy(&pixel.stderr)
+            );
+            let [red, _, blue] = pixel.stdout.as_slice() else {
+                panic!("Expected an RGB pixel");
+            };
+            assert!(
+                blue > &200 && red < &50,
+                "Expected a blue frame near the midpoint of {extension}, got {:?}",
+                pixel.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_one_jpeg_from_long_and_subsecond_videos_when_ffmpeg_is_installed() {
+        let Some(ffmpeg) = installed_ffmpeg() else {
+            return;
+        };
 
         let directory = tempfile::tempdir().unwrap();
         for (duration, size) in [("2", "1600x900"), ("0.2", "320x180")] {

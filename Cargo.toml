@@ -1,13 +1,16 @@
 [package]
 name = "haimageviewer"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 repository = "https://github.com/hadeutscher/HaImageViewer"
 description = "Desktop media viewer with keyboard-first tagging"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:dioxus", "dep:open", "dep:rfd", "dep:futures-channel"]
+desktop = [
+    "dep:dioxus", "dep:open", "dep:rfd", "dep:futures-channel", "dep:image",
+    "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
+]
 
 [dependencies]
 csv = "1.4"
@@ -19,9 +22,16 @@ open = { version = "5", optional = true }
 rfd = { version = "0.17", optional = true }
 futures-channel = { version = "0.3", optional = true }
 
-[target.'cfg(windows)'.dependencies]
-dunce = "1.0.5"
-windows = { version = "0.61.3", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_UI_Shell"] }
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"], optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
 
 [[bin]]
 name = "haimageviewer"

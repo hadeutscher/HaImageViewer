@@ -14,21 +14,41 @@ pub fn parse_filter_lines(input: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn read_position(path: &Path) -> Option<(i32, i32)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowPosition {
+    pub position: (i32, i32),
+    pub maximized: bool,
+}
+
+pub fn read_position(path: &Path) -> Option<WindowPosition> {
     let contents = fs::read_to_string(path).ok()?;
     let mut fields = contents.split_whitespace();
     let x = fields.next()?.parse().ok()?;
     let y = fields.next()?.parse().ok()?;
-    fields.next().is_none().then_some((x, y))
+    let maximized = match fields.next() {
+        None | Some("normal") => false,
+        Some("maximized") => true,
+        Some(_) => return None,
+    };
+    fields.next().is_none().then_some(WindowPosition {
+        position: (x, y),
+        maximized,
+    })
 }
 
-pub fn save_position(path: &Path, (x, y): (i32, i32)) -> io::Result<()> {
+pub fn save_position(path: &Path, placement: WindowPosition) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "No parent settings directory")
     })?;
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    writeln!(temporary, "{x} {y}")?;
+    let (x, y) = placement.position;
+    let state = if placement.maximized {
+        "maximized"
+    } else {
+        "normal"
+    };
+    writeln!(temporary, "{x} {y} {state}")?;
     temporary.persist(path)?;
     Ok(())
 }
@@ -90,10 +110,27 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings").join("window-position");
         assert_eq!(read_position(&path), None);
-        save_position(&path, (-400, 200)).unwrap();
-        assert_eq!(read_position(&path), Some((-400, 200)));
-        save_position(&path, (150, 200)).unwrap();
-        assert_eq!(read_position(&path), Some((150, 200)));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "-400 200").unwrap();
+        assert_eq!(
+            read_position(&path),
+            Some(WindowPosition {
+                position: (-400, 200),
+                maximized: false
+            })
+        );
+        let maximized = WindowPosition {
+            position: (-320, 150),
+            maximized: true,
+        };
+        save_position(&path, maximized).unwrap();
+        assert_eq!(read_position(&path), Some(maximized));
+        let normal = WindowPosition {
+            position: (150, 200),
+            maximized: false,
+        };
+        save_position(&path, normal).unwrap();
+        assert_eq!(read_position(&path), Some(normal));
         fs::write(&path, "broken 0").unwrap();
         assert_eq!(read_position(&path), None);
     }

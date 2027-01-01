@@ -132,14 +132,16 @@ pub fn app() -> Element {
     let preview = render_preview(&state.preview, viewer, video);
     drop(state);
 
-    let mut choose_folder = move || {
-        if picking() {
+    let choose_folder = use_callback(move |()| {
+        if *picking.peek() {
             return;
         }
         picking.set(true);
+        let desktop = desktop.clone();
         spawn(async move {
             if let Some(folder) = rfd::AsyncFileDialog::new()
                 .set_title("Open media library")
+                .set_parent(&*desktop.window)
                 .pick_folder()
                 .await
             {
@@ -153,8 +155,11 @@ pub fn app() -> Element {
                 state.report(result);
             }
             picking.set(false);
+            // Keyboard shortcuts are handled by the viewer inside the webview.
+            let _ = desktop.webview.focus();
+            focus_viewer();
         });
-    };
+    });
 
     rsx! {
         style { {STYLES} }
@@ -236,7 +241,7 @@ pub fn app() -> Element {
                 div { class: "top-actions",
                     button {
                         class: "button secondary",
-                        onclick: move |_| choose_folder(),
+                        onclick: move |_| choose_folder.call(()),
                         disabled: picking(),
                         "Open folder"
                     }
@@ -304,7 +309,7 @@ pub fn app() -> Element {
                                 h1 { "Open a media folder" }
                                 p { "Browse photos and videos and tag them as you go." }
                                 button {
-                                    class: "button primary", disabled: picking(), onclick: move |_| choose_folder(),
+                                    class: "button primary", disabled: picking(), onclick: move |_| choose_folder.call(()),
                                     "Choose folder"
                                 }
                             }
