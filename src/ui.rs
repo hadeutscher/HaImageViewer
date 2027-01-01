@@ -539,9 +539,9 @@ fn apply(mut viewer: Signal<Viewer>, action: impl FnOnce(&mut Viewer) -> Result<
 fn render_preview(preview: &Preview, viewer: Signal<Viewer>, is_video: bool) -> Element {
     match preview {
         Preview::Empty => rsx! {},
-        Preview::Converting => rsx! {
+        Preview::ExtractingThumbnail => rsx! {
             div { class: "empty", role: "status",
-                h2 { "Preparing video preview" }
+                h2 { "Extracting video thumbnail" }
                 p { "You can keep tagging or move to another file." }
             }
         },
@@ -551,10 +551,15 @@ fn render_preview(preview: &Preview, viewer: Signal<Viewer>, is_video: bool) -> 
                 p { "{error}" }
             }
         },
-        Preview::Ready { url, .. } if !is_video => {
+        Preview::Ready { url, thumbnail } if !is_video || *thumbnail => {
+            let alt = if *thumbnail {
+                "Video thumbnail (open file for playback)"
+            } else {
+                "Current media preview"
+            };
             let url = url.clone();
             rsx! {
-                img { key: "{url}", class: "media", src: "{url}", alt: "Current media preview",
+                img { key: "{url}", class: "media", src: "{url}", alt: "{alt}", title: "{alt}",
                     onerror: move |_| playback_error(viewer, &url, false),
                 }
             }

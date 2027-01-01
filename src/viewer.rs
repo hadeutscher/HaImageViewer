@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 use dioxus::prelude::*;
-use haimageviewer::media::{MediaServer, convert_video};
+use haimageviewer::media::{MediaServer, video_thumbnail};
 use haimageviewer::{
     controls::parse_filter_lines,
     library::{Library, MediaFile, Result},
@@ -20,8 +20,8 @@ pub struct Options {
 
 pub enum Preview {
     Empty,
-    Ready { url: String, converted: bool },
-    Converting,
+    Ready { url: String, thumbnail: bool },
+    ExtractingThumbnail,
     Failed(String),
 }
 
@@ -35,7 +35,7 @@ pub struct Viewer {
     working_directory: PathBuf,
     command_filters: Vec<String>,
     server: Option<MediaServer>,
-    conversion: Option<Arc<AtomicBool>>,
+    thumbnail_job: Option<Arc<AtomicBool>>,
 }
 
 impl Viewer {
@@ -57,7 +57,7 @@ impl Viewer {
             working_directory: options.working_directory,
             command_filters: options.filters,
             server,
-            conversion: None,
+            thumbnail_job: None,
         };
         if let Some(root) = options.root {
             let result = viewer.open(&root, false);
@@ -225,7 +225,7 @@ impl Viewer {
     }
 
     fn activate(&mut self) {
-        if let Some(cancelled) = self.conversion.take() {
+        if let Some(cancelled) = self.thumbnail_job.take() {
             cancelled.store(true, Ordering::Relaxed);
         }
         if let Some(server) = self.server.as_ref() {
@@ -238,13 +238,13 @@ impl Viewer {
     }
 
     fn publish(&self, path: PathBuf, temporary: Option<tempfile::TempPath>) -> Preview {
-        let converted = temporary.is_some();
+        let thumbnail = temporary.is_some();
         match self
             .server
             .as_ref()
             .map(|server| server.set(path, temporary))
         {
-            Some(Ok(url)) => Preview::Ready { url, converted },
+            Some(Ok(url)) => Preview::Ready { url, thumbnail },
             Some(Err(error)) => Preview::Failed(error.to_string()),
             None => Preview::Failed("The media preview server is unavailable.".into()),
         }
@@ -253,7 +253,7 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
-        if let Some(cancelled) = self.conversion.take() {
+        if let Some(cancelled) = self.thumbnail_job.take() {
             cancelled.store(true, Ordering::Relaxed);
         }
     }
@@ -262,15 +262,15 @@ impl Drop for Viewer {
 pub fn playback_error(mut viewer: Signal<Viewer>, failed_url: &str, video: bool) {
     let (path, cancelled) = {
         let mut state = viewer.write();
-        let Preview::Ready { url, converted } = &state.preview else {
+        let Preview::Ready { url, thumbnail } = &state.preview else {
             return;
         };
         if url != failed_url {
             return;
         }
-        if !video || *converted {
-            state.preview = Preview::Failed(if video {
-                "The converted video could not be played.".into()
+        if !video || *thumbnail {
+            state.preview = Preview::Failed(if *thumbnail {
+                "The video thumbnail could not be loaded.".into()
             } else {
                 "This image could not be loaded.".into()
             });
@@ -280,30 +280,33 @@ pub fn playback_error(mut viewer: Signal<Viewer>, failed_url: &str, video: bool)
             return;
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        state.conversion = Some(Arc::clone(&cancelled));
-        state.preview = Preview::Converting;
+        state.thumbnail_job = Some(Arc::clone(&cancelled));
+        if let Some(server) = state.server.as_ref() {
+            server.clear();
+        }
+        state.preview = Preview::ExtractingThumbnail;
         (path, cancelled)
     };
     let worker_flag = Arc::clone(&cancelled);
     let (send, receive) = futures_channel::oneshot::channel();
     std::thread::spawn(move || {
-        let _ = send.send(convert_video(&path, &worker_flag));
+        let _ = send.send(video_thumbnail(&path, &worker_flag));
     });
     spawn(async move {
         let result = receive.await;
         let mut state = viewer.write();
         if !state
-            .conversion
+            .thumbnail_job
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &cancelled))
         {
             return;
         }
-        state.conversion = None;
+        state.thumbnail_job = None;
         state.preview = match result {
             Ok(Ok(preview)) => state.publish(preview.to_path_buf(), Some(preview)),
             Ok(Err(error)) => Preview::Failed(error.to_string()),
-            Err(_) => Preview::Failed("Video conversion stopped unexpectedly.".into()),
+            Err(_) => Preview::Failed("Video thumbnail extraction stopped unexpectedly.".into()),
         };
     });
 }

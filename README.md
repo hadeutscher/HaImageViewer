@@ -44,13 +44,14 @@ WebView2 Runtime is required on the machine running it.
 
 JPEG/JFIF, PNG, GIF, BMP, and WebP previews display inline. Video previews start
 at the midpoint and loop. They start muted and have playback, seek, and volume
-controls. If WebView2 rejects a video container or codec, the app can make a
-temporary MP4 preview with **FFmpeg**. For full coverage of legacy formats such
-as WMV, FLV, AVI, and MPEG, install an FFmpeg build with `libx264` and AAC
-encoding. Put `ffmpeg.exe` on Windows or `ffmpeg` on macOS on PATH or next to the viewer
-executable. You can also point `HAIMAGEVIEWER_FFMPEG` at the executable. Conversion leaves the source file intact. The app
-serves the current preview locally and removes converted copies when they are
-no longer in use.
+controls. If the platform webview rejects a video container or codec, the
+viewer extracts one temporary JPEG thumbnail with **FFmpeg**, rather than
+converting the video. The thumbnail is at most 1280 pixels on each side; use
+**Open file** for playback in your default player. Install FFmpeg on PATH or
+next to the viewer executable (`ffmpeg.exe` on Windows, `ffmpeg` on macOS), or
+point `HAIMAGEVIEWER_FFMPEG` at the executable. Extraction leaves the source
+file intact, stops when you move to another file, and has an eight-second
+timeout. The viewer removes the temporary image when it is no longer in use.
 
 ## CSV storage and first launch migration
 
