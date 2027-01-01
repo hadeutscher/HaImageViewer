@@ -24,15 +24,20 @@ WebView2 Runtime is required on the machine running it.
   containing a `New Folder` directory keep using it for media. Other libraries
   are scanned from the selected root, including subfolders. `Recycle` is excluded.
 - **Left / Right** browse with wraparound. **Ctrl+Left / Right** jump ten files.
-  **1–9, 0** toggle the tags marked with those keys. **Ctrl+H** hides or shows
-  the tag panel.
+  **1–9, 0** toggle the first ten tags; **Ctrl+1–9, Ctrl+0** toggle the next ten.
+  **T** or **Ctrl+H** hides or shows the tag panel. **F11** enters or leaves
+  native fullscreen, with **Esc** or the Exit fullscreen button to leave it.
+  The last normal window position is restored on the next launch if its
+  monitor is still available.
 - Click a tag to assign or unassign it. **Add & apply** creates a library tag and
   assigns it to the current file. With no file selected, **Add tag** creates an
   unassigned tag. Use **Manage** to remove a tag and its assignments.
 - **Show files** filters by a tag or by untagged files. For command-line
   filtering, append tag names after the folder. Prefix a tag with `!` to
   exclude it, or pass `!` by itself for untagged files. Multiple command-line
-  filters are combined.
+  filters are combined. Open **Advanced filters** to see and edit these
+  conditions, one CLI-style argument per line (spaces in tag names are literal).
+  They combine with the simple Show files dropdown; Apply takes effect immediately.
 - **Open file** opens the selected file in the system's default app.
   **Recycle** or **Delete** moves it into the library's `Recycle` folder.
   Existing files in that folder are kept.
@@ -91,7 +96,7 @@ archives are unsigned.
 
 ```text
 dist generate --check
-dist plan --tag v0.1.0
+dist plan --tag v0.1.1
 ```
 
 ## Checks

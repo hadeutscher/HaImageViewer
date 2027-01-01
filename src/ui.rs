@@ -1,7 +1,15 @@
 use std::path::Path;
 
+use dioxus::desktop::{
+    WindowEvent,
+    tao::{event::Event, window::Fullscreen},
+    use_window, use_wry_event_handler,
+};
 use dioxus::prelude::*;
-use haimageviewer::library::Result;
+use haimageviewer::{
+    controls::{shortcut, shortcut_index},
+    library::Result,
+};
 
 use crate::viewer::{Options, Preview, Viewer, playback_error};
 
@@ -15,7 +23,62 @@ pub fn app() -> Element {
     let mut new_tag = use_signal(String::new);
     let mut pending_removal = use_signal(|| None::<String>);
     let mut picking = use_signal(|| false);
+    let mut editing_filters = use_signal(|| false);
+    let mut filter_input = use_signal(String::new);
+    let mut fullscreen = use_signal(|| false);
+    let mut fullscreen_tags = use_signal(|| false);
+    let desktop = use_window();
+    let native_window = desktop.window.clone();
+    let placement_window = native_window.clone();
+    let placement = use_hook(move || {
+        let mut placement = crate::window_position::WindowPlacement::new();
+        placement.restore(&placement_window);
+        std::rc::Rc::new(std::cell::RefCell::new(placement))
+    });
+    let event_window = native_window.clone();
+    let event_placement = placement.clone();
+    use_wry_event_handler(move |event, _| {
+        if let Event::WindowEvent {
+            window_id, event, ..
+        } = event
+            && *window_id == event_window.id()
+        {
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::Focused(true) => {
+                    let is_fullscreen = event_window.fullscreen().is_some();
+                    if *fullscreen.peek() != is_fullscreen {
+                        fullscreen.set(is_fullscreen);
+                    }
+                    event_placement.borrow_mut().remember(&event_window);
+                }
+                WindowEvent::CloseRequested => {
+                    let mut placement = event_placement.borrow_mut();
+                    placement.remember(&event_window);
+                    placement.save();
+                }
+                _ => {}
+            }
+        }
+    });
+    let fullscreen_window = native_window.clone();
+    let toggle_fullscreen = use_callback(move |()| {
+        let is_fullscreen = fullscreen_window.fullscreen().is_some();
+        if !is_fullscreen {
+            placement.borrow_mut().remember(&fullscreen_window);
+            fullscreen_tags.set(false);
+        }
+        fullscreen_window.set_fullscreen(
+            (!is_fullscreen).then(|| Fullscreen::Borderless(fullscreen_window.current_monitor())),
+        );
+        fullscreen.set(!is_fullscreen);
+        let _ = document::eval("document.querySelector('main')?.focus()");
+    });
 
+    let show_tags = if fullscreen() {
+        fullscreen_tags()
+    } else {
+        tag_panel()
+    };
     let state = viewer.read();
     let has_library = state.library.is_some();
     let library_name = state.library.as_ref().map(|library| {
@@ -63,6 +126,8 @@ pub fn app() -> Element {
     let total = state.visible.len();
     let filter = state.filter.clone();
     let has_filters = state.has_filters();
+    let command_filters = state.command_filters().to_vec();
+    let command_filter_count = command_filters.len();
     let error = state.error.clone();
     let preview = render_preview(&state.preview, viewer, video);
     drop(state);
@@ -94,20 +159,49 @@ pub fn app() -> Element {
     rsx! {
         style { {STYLES} }
         main {
-            class: if tag_panel() { "app" } else { "app tags-hidden" },
+            class: if fullscreen() { "app fullscreen" } else if tag_panel() { "app" } else { "app tags-hidden" },
             tabindex: "0",
             onmounted: move |event| async move { let _ = event.data().set_focus(true).await; },
             onkeydown: move |event| {
+                if editing_filters() {
+                    if event.key() == Key::Escape {
+                        event.prevent_default();
+                        editing_filters.set(false);
+                        close_filter_dialog();
+                    }
+                    return;
+                }
                 if pending_removal.read().is_some() {
                     if event.key() == Key::Escape {
                         pending_removal.set(None);
                     }
                     return;
                 }
+                if event.is_composing() { return; }
                 let modifiers = event.modifiers();
                 if modifiers.alt() || modifiers.meta() { return; }
                 let key = event.key();
+                // A Ctrl-modified digit can have an unidentified logical key on
+                // some keyboard layouts. Use the DOM physical code for that chord.
+                if modifiers.ctrl() && !modifiers.shift() && !event.is_auto_repeating() {
+                    let code = event.code().to_string();
+                    if let Some(digit) = code.strip_prefix("Digit").or_else(|| code.strip_prefix("Numpad"))
+                        && let Some(index) = shortcut_index(digit, true)
+                    {
+                        event.prevent_default();
+                        toggle_tag_at(viewer, index);
+                        return;
+                    }
+                }
                 match key {
+                    Key::F11 if !event.is_auto_repeating() => {
+                        event.prevent_default();
+                        toggle_fullscreen.call(());
+                    }
+                    Key::Escape if fullscreen() => {
+                        event.prevent_default();
+                        toggle_fullscreen.call(());
+                    }
                     Key::ArrowLeft | Key::ArrowRight => {
                         event.prevent_default();
                         let direction = if key == Key::ArrowLeft { -1 } else { 1 };
@@ -117,20 +211,18 @@ pub fn app() -> Element {
                         event.prevent_default();
                         if !event.is_auto_repeating() { apply(viewer, Viewer::recycle); }
                     }
-                    Key::Character(character) if modifiers.ctrl() && character.eq_ignore_ascii_case("h") => {
+                    Key::Character(character) if !event.is_auto_repeating() && !modifiers.shift()
+                        && ((modifiers.ctrl() && character.eq_ignore_ascii_case("h"))
+                            || (!modifiers.ctrl() && character.eq_ignore_ascii_case("t"))) => {
                         event.prevent_default();
-                        tag_panel.toggle();
+                        if fullscreen() { fullscreen_tags.toggle(); } else { tag_panel.toggle(); }
+                        focus_viewer();
                     }
-                    Key::Character(character) if !modifiers.ctrl() && !event.is_auto_repeating() => {
-                        let index = character.as_bytes().first().filter(|_| character.len() == 1)
-                            .filter(|digit| digit.is_ascii_digit()).map(|digit| (usize::from(*digit - b'0') + 9) % 10);
+                    Key::Character(character) if !modifiers.shift() && !event.is_auto_repeating() => {
+                        let index = shortcut_index(&character, modifiers.ctrl());
                         if let Some(index) = index {
-                            let tag = viewer.read().library.as_ref()
-                                .and_then(|library| library.tags().iter().nth(index)).cloned();
-                            if let Some(tag) = tag {
-                                event.prevent_default();
-                                apply(viewer, |state| state.toggle(&tag));
-                            }
+                            event.prevent_default();
+                            toggle_tag_at(viewer, index);
                         }
                     }
                     _ => {}
@@ -151,12 +243,36 @@ pub fn app() -> Element {
                     if has_library {
                         button {
                             class: "button secondary",
-                            title: "Show or hide tags (Ctrl+H)",
+                            title: "Edit combined command-line filters",
+                            onclick: move |_| {
+                                filter_input.set(viewer.read().command_filters().join("\n"));
+                                editing_filters.set(true);
+                            },
+                            if command_filter_count == 0 { "Advanced filters" } else { "Advanced filters ({command_filter_count})" }
+                        }
+                        button {
+                            class: "button secondary",
+                            title: "Show or hide tags (T or Ctrl+H)",
                             "aria-pressed": tag_panel(),
-                            onclick: move |_| tag_panel.toggle(),
+                            onclick: move |_| { tag_panel.toggle(); focus_viewer(); },
                             if tag_panel() { "Hide tags" } else { "Show tags" }
                         }
                     }
+                    button {
+                        class: "button secondary",
+                        title: "Fullscreen (F11)",
+                        "aria-label": "Enter fullscreen",
+                        onclick: move |_| toggle_fullscreen.call(()),
+                        "⛶"
+                    }
+                }
+            }
+            if fullscreen() {
+                button {
+                    class: "button secondary fullscreen-exit",
+                    title: "Exit fullscreen (Esc or F11)",
+                    onclick: move |_| toggle_fullscreen.call(()),
+                    "Exit fullscreen"
                 }
             }
             if let Some(error) = error {
@@ -232,7 +348,7 @@ pub fn app() -> Element {
                         }
                     }
                 }
-                if tag_panel() && has_library {
+                if show_tags && has_library {
                     aside { class: "tags", "aria-label": "Tags",
                         div { class: "tags-heading",
                             div {
@@ -311,9 +427,58 @@ pub fn app() -> Element {
                                     option { value: "tag:{tag}", selected: filter == format!("tag:{tag}"), "{tag}" }
                                 }
                             }
+                            if !command_filters.is_empty() {
+                                div { class: "active-command-filters", title: "All of these conditions must match",
+                                    for (index, term) in command_filters.into_iter().enumerate() {
+                                        span { key: "{index}", class: "filter-chip", "{term}" }
+                                    }
+                                }
+                            }
                             if has_filters {
                                 button { class: "button plain", onclick: move |_| viewer.write().clear_filters(), "Clear filters" }
                             }
+                        }
+                    }
+                }
+            }
+            if editing_filters() {
+                dialog {
+                    id: "advanced-filter-dialog", class: "confirm", "aria-label": "Advanced filters",
+                    onmounted: move |_| {
+                        let _ = document::eval("document.getElementById('advanced-filter-dialog')?.showModal()");
+                    },
+                    oncancel: move |event| {
+                        event.prevent_default();
+                        editing_filters.set(false);
+                        close_filter_dialog();
+                    },
+                    h2 { "Advanced filters" }
+                    p { "One condition per line. Use a tag to include it, !tag to exclude it, or ! for untagged. All conditions must match, together with Show files." }
+                    form {
+                        onsubmit: move |event| {
+                            event.prevent_default();
+                            viewer.write().set_command_filters(&filter_input.read());
+                            editing_filters.set(false);
+                        close_filter_dialog();
+                        },
+                        textarea {
+                            class: "filter-input", "aria-label": "Filter conditions",
+                            rows: "6", autofocus: true, value: "{filter_input}",
+                            placeholder: "Favorites\n!Archived",
+                            oninput: move |event| filter_input.set(event.value()),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Escape {
+                                    event.prevent_default();
+                                    editing_filters.set(false);
+                        close_filter_dialog();
+                                }
+                                event.stop_propagation();
+                            },
+                        }
+                        div { class: "confirm-actions",
+                            button { class: "button secondary", r#type: "button", onclick: move |_| filter_input.set(String::new()), "Clear" }
+                            button { class: "button secondary", r#type: "button", onclick: move |_| { editing_filters.set(false); close_filter_dialog(); }, "Cancel" }
+                            button { class: "button primary", r#type: "submit", "Apply" }
                         }
                     }
                 }
@@ -343,14 +508,32 @@ pub fn app() -> Element {
     }
 }
 
+fn focus_viewer() {
+    let _ = document::eval("document.querySelector('main')?.focus()");
+}
+
+fn close_filter_dialog() {
+    let _ = document::eval(
+        "document.getElementById('advanced-filter-dialog')?.close(); document.querySelector('main')?.focus()",
+    );
+}
+
+fn toggle_tag_at(viewer: Signal<Viewer>, index: usize) {
+    let tag = viewer
+        .read()
+        .library
+        .as_ref()
+        .and_then(|library| library.tags().iter().nth(index))
+        .cloned();
+    if let Some(tag) = tag {
+        apply(viewer, |state| state.toggle(&tag));
+    }
+}
+
 fn apply(mut viewer: Signal<Viewer>, action: impl FnOnce(&mut Viewer) -> Result<()>) {
     let mut state = viewer.write();
     let result = action(&mut state);
     state.report(result);
-}
-
-fn shortcut(index: usize) -> Option<usize> {
-    (index < 10).then_some((index + 1) % 10)
 }
 
 fn render_preview(preview: &Preview, viewer: Signal<Viewer>, is_video: bool) -> Element {

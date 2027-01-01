@@ -5,8 +5,11 @@ use std::sync::{
 };
 
 use dioxus::prelude::*;
-use haimageviewer::library::{Library, MediaFile, Result};
 use haimageviewer::media::{MediaServer, convert_video};
+use haimageviewer::{
+    controls::parse_filter_lines,
+    library::{Library, MediaFile, Result},
+};
 
 #[derive(Clone)]
 pub struct Options {
@@ -100,6 +103,16 @@ impl Viewer {
 
     pub fn has_filters(&self) -> bool {
         !self.filter.is_empty() || !self.command_filters.is_empty()
+    }
+
+    pub fn command_filters(&self) -> &[String] {
+        &self.command_filters
+    }
+
+    /// Each line is one CLI argument; spaces and punctuation inside a tag are literal.
+    pub fn set_command_filters(&mut self, input: &str) {
+        self.command_filters = parse_filter_lines(input);
+        self.set_filter(self.filter.clone());
     }
 
     pub fn clear_filters(&mut self) {

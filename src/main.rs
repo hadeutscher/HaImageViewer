@@ -2,6 +2,7 @@
 
 mod ui;
 mod viewer;
+mod window_position;
 
 use std::path::PathBuf;
 

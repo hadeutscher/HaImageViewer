@@ -2,8 +2,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use haimageviewer::library::Library;
 use haimageviewer::media::MediaServer;
+use haimageviewer::{controls::parse_filter_lines, library::Library};
 
 #[test]
 fn migrates_moved_windows_library_and_round_trips_tags_and_relative_paths() {
@@ -141,4 +141,25 @@ fn request(url: &str, method: &str, headers: &str) -> String {
     let mut response = String::new();
     connection.read_to_string(&mut response).unwrap();
     response
+}
+
+#[test]
+fn edited_cli_style_filters_keep_include_exclude_and_untagged_semantics() {
+    let location = tempfile::tempdir().unwrap();
+    let root = location.path();
+    for file in ["a.jpg", "b.jpg", "c.jpg"] {
+        fs::write(root.join(file), b"preview").unwrap();
+    }
+    let mut library = Library::open(root, root).unwrap();
+    library.add_tag("Trips, 2025", Some("a.jpg")).unwrap();
+    library.toggle("b.jpg", "Trips, 2025").unwrap();
+    library.add_tag("Archive", Some("b.jpg")).unwrap();
+    let filters = parse_filter_lines("Trips, 2025\n!Archive");
+    assert!(library.matches("a.jpg", &filters));
+    assert!(!library.matches("b.jpg", &filters));
+    assert!(!library.matches("c.jpg", &filters));
+    let filters = parse_filter_lines("!");
+    assert!(!library.matches("a.jpg", &filters));
+    assert!(library.matches("c.jpg", &filters));
+    assert!(library.matches("a.jpg", &parse_filter_lines("")));
 }

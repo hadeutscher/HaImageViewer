@@ -1,6 +1,6 @@
 [package]
 name = "haimageviewer"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 repository = "https://github.com/hadeutscher/HaImageViewer"
 description = "Desktop media viewer with keyboard-first tagging"
